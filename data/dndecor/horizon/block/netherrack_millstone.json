@@ -6,6 +6,6 @@
     "explosion_resistance": 0.4,
     "sounds": "minecraft:netherrack",
     "requires_tool": true,
-    "no_occlusion": true
+    "occludes": false
   }
 }

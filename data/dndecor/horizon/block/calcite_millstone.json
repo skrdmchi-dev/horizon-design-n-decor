@@ -6,6 +6,6 @@
     "explosion_resistance": 0.75,
     "sounds": "minecraft:calcite",
     "requires_tool": true,
-    "no_occlusion": true
+    "occludes": false
   }
 }

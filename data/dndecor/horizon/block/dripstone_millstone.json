@@ -6,6 +6,6 @@
     "explosion_resistance": 1.0,
     "sounds": "minecraft:dripstone_block",
     "requires_tool": true,
-    "no_occlusion": true
+    "occludes": false
   }
 }

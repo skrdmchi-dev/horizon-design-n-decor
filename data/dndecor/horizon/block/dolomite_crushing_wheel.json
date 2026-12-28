@@ -6,7 +6,7 @@
     "explosion_resistance": 6.0,
     "sounds": "minecraft:tuff",
     "requires_tool": true,
-    "no_occlusion": true
+    "occludes": false
   },
   "state_properties": {
     "axis": {

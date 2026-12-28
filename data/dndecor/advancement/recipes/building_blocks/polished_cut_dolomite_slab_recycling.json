@@ -1,10 +1,4 @@
 {
-  "neoforge:conditions": [
-    {
-      "type": "physblock:addon",
-      "mod": "dndecor"
-    }
-  ],
   "parent": "minecraft:recipes/root",
   "criteria": {
     "has_polished_cut_dolomite_slab": {

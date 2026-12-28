@@ -1,10 +1,4 @@
 {
-  "neoforge:conditions": [
-    {
-      "type": "physblock:addon",
-      "mod": "dndecor"
-    }
-  ],
   "type": "minecraft:crafting_shaped",
   "category": "building",
   "group": "cut_amethyst_brick_slab",

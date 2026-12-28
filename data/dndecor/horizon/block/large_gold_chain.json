@@ -1,5 +1,5 @@
 {
-  "template": "minecraft:chain",
+  "template": "minecraft:iron_chain",
   "properties": {
     "map_color": 18,
     "hardness": 3.0,

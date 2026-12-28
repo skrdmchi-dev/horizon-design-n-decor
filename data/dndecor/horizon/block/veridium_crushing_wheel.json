@@ -1,0 +1,24 @@
+{
+  "template": "minecraft:stone",
+  "properties": {
+    "map_color": 23,
+    "hardness": 1.25,
+    "explosion_resistance": 6.0,
+    "sounds": "minecraft:stone",
+    "requires_tool": true,
+    "no_occlusion": true
+  },
+  "state_properties": {
+    "axis": {
+      "type": "enum",
+      "values": [
+        "x",
+        "y",
+        "z"
+      ]
+    }
+  },
+  "default_state": {
+    "axis": "y"
+  }
+}

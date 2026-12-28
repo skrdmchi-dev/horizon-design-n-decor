@@ -1,0 +1,54 @@
+{
+  "template": "minecraft:stone",
+  "properties": {
+    "map_color": 21,
+    "hardness": 0.8,
+    "explosion_resistance": 0.8,
+    "sounds": "minecraft:white_wool",
+    "requires_tool": false,
+    "occludes": false
+  },
+  "state_properties": {
+    "casing": {
+      "type": "boolean"
+    },
+    "facing": {
+      "type": "enum",
+      "values": [
+        "north",
+        "east",
+        "south",
+        "west"
+      ]
+    },
+    "part": {
+      "type": "enum",
+      "values": [
+        "start",
+        "middle",
+        "end",
+        "pulley"
+      ]
+    },
+    "slope": {
+      "type": "enum",
+      "values": [
+        "horizontal",
+        "upward",
+        "downward",
+        "vertical",
+        "sideways"
+      ]
+    },
+    "waterlogged": {
+      "type": "boolean"
+    }
+  },
+  "default_state": {
+    "casing": "false",
+    "facing": "north",
+    "part": "middle",
+    "slope": "horizontal",
+    "waterlogged": "false"
+  }
+}

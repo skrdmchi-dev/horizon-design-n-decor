@@ -2,10 +2,14 @@
 //! Standalone Horizon native mod connecting to `physblock::api`.
 
 use mod_api::{
-    self, BlockAndTintGetter, Direction, FaceSpritePicker, Hooks, Identifier, PickedFace,
-    Registrar, RegistrationContext, SpritePick, SpriteSourceOutput,
+    self, BlockAndTintGetter, BlockPart, BlockState, BlockUpdateFlags, Direction,
+    FaceSpritePicker, Hooks, Identifier, InteractionResult, PickedFace, Registrar,
+    RegistrationContext, ServerHost, SoundSource, SpritePick, SpriteSourceOutput,
 };
-use physblock::api;
+use physblock::api::{
+    self, State,
+    kinetics::{Cog, KineticBlock, Part},
+};
 use std::sync::Arc;
 
 const SOURCE: &str = "dndecor:sheets";
@@ -15,10 +19,21 @@ const DYES: [&str; 16] = [
     "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
     "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black",
 ];
+const METALS: [&str; 8] = [
+    "brass", "andesite", "zinc", "copper", "industrial", "gold", "iron", "netherite",
+];
 const STONES: [&str; 9] = [
     "stone", "packed_mud", "amethyst", "netherrack", "basalt", "blackstone",
     "weathered_limestone", "gabbro", "dolomite",
 ];
+const ALL_MILL_STONES: [&str; 22] = [
+    "stone", "packed_mud", "amethyst", "netherrack", "basalt", "blackstone",
+    "weathered_limestone", "gabbro", "dolomite", "granite", "diorite", "calcite",
+    "dripstone", "deepslate", "tuff", "limestone", "scoria", "scorchia",
+    "asurine", "crimsite", "ochrum", "veridium",
+];
+const BOLT_TYPES: [&str; 4] = ["cross", "dash", "dot", "flat"];
+const BOLT_ROTS: [&str; 8] = ["0", "45", "90", "135", "180", "225", "270", "315"];
 
 #[derive(Default)]
 struct DesignNDecor;
@@ -26,8 +41,180 @@ struct DesignNDecor;
 #[mod_api::horizon_mod]
 impl Hooks for DesignNDecor {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        // 1. Connected pillars (stones, large metal girders, sheet metals)
         for s in STONES {
             api::register_pillar(r, &format!("dndecor:{s}_pillar"));
+        }
+        api::register_pillar(r, "dndecor:large_metal_girder");
+        for c in DYES {
+            api::register_pillar(r, &format!("dndecor:{c}_large_metal_girder"));
+            api::register_pillar(r, &format!("dndecor:{c}_sheet_metal"));
+        }
+        for m in METALS {
+            api::register_pillar(r, &format!("dndecor:{m}_sheet_metal"));
+        }
+
+        // 2. Kinetic cogwheels (dark metal, industrial, and 16 dyed variants of all 4)
+        for (name, large) in [
+            ("dark_metal_cogwheel", false),
+            ("large_dark_metal_cogwheel", true),
+            ("industrial_cogwheel", false),
+            ("large_industrial_cogwheel", true),
+        ] {
+            register_cog(r, name, large);
+        }
+        for c in DYES {
+            register_cog(r, &format!("{c}_cogwheel"), false);
+            register_cog(r, &format!("{c}_large_cogwheel"), true);
+            register_cog(r, &format!("{c}_industrial_cogwheel"), false);
+            register_cog(r, &format!("{c}_large_industrial_cogwheel"), true);
+        }
+
+        // 3. Kinetic flywheels & large fans
+        register_free_spin(r, "large_fan");
+        for c in DYES {
+            register_free_spin(r, &format!("{c}_flywheel"));
+            register_free_spin(r, &format!("{c}_large_fan"));
+        }
+
+        // 4. Stone-type millstones & crushing wheels
+        for s in ALL_MILL_STONES {
+            let mill = format!("dndecor:{s}_millstone");
+            let inner = format!("dndecor:block/{s}_millstone/inner");
+            KineticBlock::new(&mill)
+                .bottom_shaft()
+                .cog(Cog::Small)
+                .stress_impact(4.0)
+                .part(Part::fixed(&inner).cog_phase())
+                .register(r);
+
+            let wheel = format!("dndecor:{s}_crushing_wheel");
+            let model = format!("dndecor:block/{s}_crushing_wheel/block");
+            KineticBlock::new(&wheel)
+                .stress_impact(8.0)
+                .part(Part::along_axis(&model))
+                .register(r);
+        }
+
+        // 5. Structural metalwork & interactive blocks
+        let beam_k = r.block_key("dndecor:beam");
+        r.block_part(beam_k, BeamPart);
+        api::wrench::on_use("dndecor:beam", |host, u| {
+            let cur = u.state.get("beam").unwrap_or("both");
+            let next = match u.face {
+                Direction::Up => if cur == "top" { "both" } else { "top" },
+                Direction::Down => if cur == "bottom" { "both" } else { "bottom" },
+                _ => return false,
+            };
+            set_state(host, u.level, u.pos, &u.state.with("beam", next));
+            play_wrench(host, u.level, u.pos);
+            true
+        });
+
+        let dg_k = r.block_key("dndecor:diagonal_girder");
+        r.block_part(dg_k, DiagonalGirderPart);
+        api::wrench::on_use("dndecor:diagonal_girder", |host, u| {
+            let up = !u.state.is("facing_up");
+            set_state(host, u.level, u.pos, &u.state.with("facing_up", word(up)));
+            play_wrench(host, u.level, u.pos);
+            true
+        });
+
+        let ms_k = r.block_key("dndecor:metal_support");
+        r.block_part(ms_k, MetalSupportPart);
+        let dms_k = r.block_key("dndecor:diagonal_metal_support");
+        r.block_part(dms_k, FacingHorizontalPart { opposite: true });
+        let bs_k = r.block_key("dndecor:breaker_switch");
+        r.block_part(bs_k, FaceAttachedPart { sound: true, extended: false });
+        let sl_k = r.block_key("dndecor:stepped_lever");
+        r.block_part(sl_k, FaceAttachedPart { sound: true, extended: false });
+        let tp_k = r.block_key("dndecor:text_plate");
+        r.block_part(tp_k, FaceAttachedPart { sound: false, extended: true });
+
+        let c_k = r.block_key("dndecor:container");
+        r.block_part(c_k, HorizontalAxisPart);
+        for c in DYES {
+            let k1 = r.block_key(&format!("dndecor:{c}_container"));
+            r.block_part(k1, HorizontalAxisPart);
+            let k2 = r.block_key(&format!("dndecor:solid_{c}_container"));
+            r.block_part(k2, HorizontalAxisPart);
+            let db_k = r.block_key(&format!("dndecor:{c}_display_board"));
+            r.block_part(db_k, DisplayBoardPart);
+            let v_k = r.block_key(&format!("dndecor:{c}_velvet_block"));
+            r.block_part(v_k, VelvetPart);
+        }
+
+        for m in METALS {
+            let lamp_id = format!("dndecor:{m}_lamp");
+            let lk = r.block_key(&lamp_id);
+            r.block_part(lk, LampPart);
+            api::wrench::on_use(&lamp_id, |host, u| {
+                let lit = !u.state.is("lit");
+                set_state(host, u.level, u.pos, &u.state.with("lit", word(lit)));
+                play_wrench(host, u.level, u.pos);
+                true
+            });
+
+            let fl_id = format!("dndecor:{m}_frontlight");
+            let fk = r.block_key(&fl_id);
+            r.block_part(fk, FrontlightPart);
+            api::wrench::on_use(&fl_id, |host, u| {
+                let blk_face = u.state.facing().unwrap_or(Direction::North);
+                let next = if axis_of(u.face) == axis_of(blk_face) {
+                    u.state.with("rotated", word(!u.state.is("rotated")))
+                } else {
+                    let nxt = match u.state.get("additive").unwrap_or("top") {
+                        "empty" => "top",
+                        "top" => "grate",
+                        _ => "empty",
+                    };
+                    u.state.with("additive", nxt)
+                };
+                set_state(host, u.level, u.pos, &next);
+                play_wrench(host, u.level, u.pos);
+                true
+            });
+
+            let cw_id = format!("dndecor:{m}_catwalk");
+            let cwk = r.block_key(&cw_id);
+            r.block_part(cwk, CatwalkPart);
+            api::wrench::on_use(&cw_id, |host, u| {
+                let cur_l = u.state.get("layer").and_then(|v| v.parse::<i32>().ok()).unwrap_or(8);
+                let next_l = (cur_l % 8) + 1;
+                set_state(host, u.level, u.pos, &u.state.with("layer", &next_l.to_string()));
+                play_wrench(host, u.level, u.pos);
+                true
+            });
+
+            let bl_id = format!("dndecor:{m}_boiler");
+            let blk = r.block_key(&bl_id);
+            r.block_part(blk, BoilerPart);
+            api::wrench::on_use(&bl_id, |host, u| {
+                let cur_sz = u.state.get("size").unwrap_or("small");
+                let next_sz = match cur_sz {
+                    "small" => "normal",
+                    "normal" => "medium",
+                    "medium" => "large",
+                    _ => "small",
+                };
+                set_state(host, u.level, u.pos, &u.state.with("size", next_sz));
+                play_wrench(host, u.level, u.pos);
+                true
+            });
+
+            for bt in BOLT_TYPES {
+                let bolt_id = format!("dndecor:{m}_{bt}_bolt");
+                let btk = r.block_key(&bolt_id);
+                r.block_part(btk, BoltPart);
+                api::wrench::on_use(&bolt_id, |host, u| {
+                    let cur_r = u.state.get("rotation").unwrap_or("0");
+                    let idx = BOLT_ROTS.iter().position(|r| *r == cur_r).unwrap_or(0);
+                    let next_r = BOLT_ROTS[(idx + 1) % BOLT_ROTS.len()];
+                    set_state(host, u.level, u.pos, &u.state.with("rotation", next_r));
+                    play_wrench(host, u.level, u.pos);
+                    true
+                });
+            }
         }
     }
 
@@ -63,18 +250,435 @@ impl Hooks for DesignNDecor {
         }
         let plating = [whole("industrial_plating_block"), whole("industrial_plating_block_side")].concat();
         add(Joined::Whole, "industrial_plating_block", plating);
+        let glass = [whole("palettes/ornate_iron_glass"), whole("palettes/ornate_iron_glass_end")].concat();
+        add(Joined::Whole, "ornate_iron_glass", glass);
+
         for s in STONES {
             let with = |side: String| [whole(&stone(s, "cap")), vec![face(&side), face(&format!("{side}_connected"))]].concat();
             add(Joined::Layered, &format!("layered_{s}"), with(stone(s, "layered")));
             add(Joined::Pillar, &format!("{s}_pillar"), with(stone(s, "pillar")));
         }
+
+        let pillar_pair = |top: &str, side: &str| {
+            [whole(top), vec![face(side), face(&format!("{side}_connected"))]].concat()
+        };
+        add(Joined::Pillar, "large_metal_girder", pillar_pair("large_girder_top", "large_girder"));
+        for c in DYES {
+            add(Joined::Pillar, &format!("{c}_large_metal_girder"), pillar_pair(&format!("large_girders/{c}_top"), &format!("large_girders/{c}")));
+            add(Joined::Pillar, &format!("{c}_sheet_metal"), pillar_pair(&format!("sheet_metals/{c}_top"), &format!("sheet_metals/{c}")));
+        }
+        for m in METALS {
+            add(Joined::Pillar, &format!("{m}_sheet_metal"), pillar_pair(&format!("sheet_metals/{m}_top"), &format!("sheet_metals/{m}")));
+        }
     }
 }
 
+fn register_cog(r: &mut dyn Registrar, name: &str, large: bool) {
+    let id = format!("dndecor:{name}");
+    let shaftless = format!("dndecor:block/{name}/block_shaftless");
+    KineticBlock::new(&id)
+        .cog(if large { Cog::Large } else { Cog::Small })
+        .part(Part::along_axis("create:block/shaft"))
+        .part(Part::along_axis(&shaftless).cog_phase())
+        .register(r);
+}
+
+fn register_free_spin(r: &mut dyn Registrar, name: &str) {
+    let id = format!("dndecor:{name}");
+    let model = format!("dndecor:block/{name}/block");
+    KineticBlock::new(&id)
+        .part(Part::along_axis(&model))
+        .register(r);
+}
+
+// ───────────────────────── Helpers ─────────────────────────
+
+fn word(on: bool) -> &'static str {
+    if on { "true" } else { "false" }
+}
+
+fn horiz_from_yaw(yaw: f32) -> Direction {
+    let q = ((yaw * 4.0 / 360.0) + 0.5).floor() as i32 & 3;
+    match q {
+        0 => Direction::South,
+        1 => Direction::West,
+        2 => Direction::North,
+        _ => Direction::East,
+    }
+}
+
+fn dir_name(d: Direction) -> &'static str {
+    match d {
+        Direction::North => "north",
+        Direction::South => "south",
+        Direction::East => "east",
+        Direction::West => "west",
+        Direction::Up => "up",
+        Direction::Down => "down",
+    }
+}
+
+fn opp_dir(d: Direction) -> Direction {
+    match d {
+        Direction::North => Direction::South,
+        Direction::South => Direction::North,
+        Direction::East => Direction::West,
+        Direction::West => Direction::East,
+        Direction::Up => Direction::Down,
+        Direction::Down => Direction::Up,
+    }
+}
+
+fn axis_of(d: Direction) -> &'static str {
+    match d {
+        Direction::East | Direction::West => "x",
+        Direction::Up | Direction::Down => "y",
+        Direction::North | Direction::South => "z",
+    }
+}
+
+fn set_state(host: &mut dyn ServerHost, level: mod_api::LevelRef, pos: [i32; 3], s: &str) {
+    if let Some(st) = host.block_state_id(s) {
+        let _ = level.set_block(host, pos, st, BlockUpdateFlags::CLIENTS | BlockUpdateFlags::NEIGHBORS);
+    }
+}
+
+fn play_wrench(host: &mut dyn ServerHost, level: mod_api::LevelRef, pos: [i32; 3]) {
+    let at = [pos[0] as f64 + 0.5, pos[1] as f64 + 0.5, pos[2] as f64 + 0.5];
+    let pitch = 0.5 + (api::rand() as f32) * 0.5;
+    api::play_sound(host, level, "create:wrench_rotate", at, SoundSource::Blocks, 1.0, pitch);
+}
+
+fn has_signal_ticks(level: &dyn mod_api::LevelTicksHost, pos: [i32; 3]) -> bool {
+    const DIRS: [Direction; 6] = [
+        Direction::North, Direction::South, Direction::East,
+        Direction::West, Direction::Up, Direction::Down,
+    ];
+    DIRS.into_iter().any(|d| level.signal(add3(pos, dir_vec(d)), opp_dir(d)) > 0)
+}
+
+fn has_signal_write(level: &dyn mod_api::LevelWriteHost, pos: [i32; 3]) -> bool {
+    const DIRS: [Direction; 6] = [
+        Direction::North, Direction::South, Direction::East,
+        Direction::West, Direction::Up, Direction::Down,
+    ];
+    DIRS.into_iter().any(|d| level.signal(add3(pos, dir_vec(d)), opp_dir(d)) > 0)
+}
+
+// ───────────────────────── BlockParts ─────────────────────────
+
+struct BeamPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for BeamPart {
+    fn state_for_placement(&self, level: &dyn mod_api::LevelHost, e: &mut mod_api::StateForPlacementEvent<'_>) -> Option<Option<BlockState>> {
+        let cur = level.state_string(e.state)?;
+        let axis = match e.context.face {
+            Direction::East | Direction::West => "x",
+            Direction::North | Direction::South => "z",
+            _ => axis_of(horiz_from_yaw(e.context.yaw)),
+        };
+        let s = State::new(&cur).with("axis", axis);
+        level.block_state_id(&s).map(Some)
+    }
+}
+
+struct DiagonalGirderPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for DiagonalGirderPart {
+    fn state_for_placement(&self, level: &dyn mod_api::LevelHost, e: &mut mod_api::StateForPlacementEvent<'_>) -> Option<Option<BlockState>> {
+        let cur = level.state_string(e.state)?;
+        let pos = [e.context.pos.x, e.context.pos.y, e.context.pos.z];
+        let mut dir = horiz_from_yaw(e.context.yaw);
+        if e.context.sneaking {
+            dir = opp_dir(dir);
+        }
+        let up = e.context.face == Direction::Down;
+        let wl = api::placed_in_water(level, pos);
+        let s = State::new(&cur).with("facing", dir_name(dir));
+        let s = State::new(&s).with("facing_up", word(up));
+        let s = State::new(&s).with("waterlogged", word(wl));
+        level.block_state_id(&s).map(Some)
+    }
+}
+
+struct MetalSupportPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for MetalSupportPart {
+    fn state_for_placement(&self, level: &dyn mod_api::LevelHost, e: &mut mod_api::StateForPlacementEvent<'_>) -> Option<Option<BlockState>> {
+        let cur = level.state_string(e.state)?;
+        let id = State::new(&cur).id().to_owned();
+        let axis = match horiz_from_yaw(e.context.yaw) {
+            Direction::North | Direction::South => "x",
+            _ => "z",
+        };
+        let above = [e.context.pos.x, e.context.pos.y + 1, e.context.pos.z];
+        let has_above = level
+            .block_state(above)
+            .and_then(|s| level.state_string(s))
+            .is_some_and(|s| State::new(&s).id() == id);
+        let s = State::new(&cur).with("axis", axis);
+        let s = State::new(&s).with("top", word(!has_above));
+        level.block_state_id(&s).map(Some)
+    }
+
+    fn update_shape(&self, level: &mut dyn mod_api::LevelTicksHost, e: &mut mod_api::UpdateShapeEvent) -> Option<BlockState> {
+        let cur = level.state_string(e.state)?;
+        let st = State::new(&cur);
+        let id = st.id().to_owned();
+        let above = [e.pos.x, e.pos.y + 1, e.pos.z];
+        let has_above = level
+            .block_state(above)
+            .and_then(|s| level.state_string(s))
+            .is_some_and(|s| State::new(&s).id() == id);
+        let want = !has_above;
+        if st.is("top") != want {
+            level.block_state_id(&st.with("top", word(want)))
+        } else {
+            None
+        }
+    }
+}
+
+struct FacingHorizontalPart {
+    opposite: bool,
+}
+
+#[mod_api::horizon_part]
+impl BlockPart for FacingHorizontalPart {
+    fn state_for_placement(&self, level: &dyn mod_api::LevelHost, e: &mut mod_api::StateForPlacementEvent<'_>) -> Option<Option<BlockState>> {
+        let cur = level.state_string(e.state)?;
+        let mut dir = horiz_from_yaw(e.context.yaw);
+        if self.opposite {
+            dir = opp_dir(dir);
+        }
+        level.block_state_id(&State::new(&cur).with("facing", dir_name(dir))).map(Some)
+    }
+}
+
+struct HorizontalAxisPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for HorizontalAxisPart {
+    fn state_for_placement(&self, level: &dyn mod_api::LevelHost, e: &mut mod_api::StateForPlacementEvent<'_>) -> Option<Option<BlockState>> {
+        let cur = level.state_string(e.state)?;
+        let axis = axis_of(horiz_from_yaw(e.context.yaw));
+        level.block_state_id(&State::new(&cur).with("axis", axis)).map(Some)
+    }
+}
+
+struct DisplayBoardPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for DisplayBoardPart {
+    fn state_for_placement(&self, level: &dyn mod_api::LevelHost, e: &mut mod_api::StateForPlacementEvent<'_>) -> Option<Option<BlockState>> {
+        let cur = level.state_string(e.state)?;
+        let pos = [e.context.pos.x, e.context.pos.y, e.context.pos.z];
+        let dir = opp_dir(horiz_from_yaw(e.context.yaw));
+        let wl = api::placed_in_water(level, pos);
+        let s = State::new(&cur).with("facing", dir_name(dir));
+        let s = State::new(&s).with("waterlogged", word(wl));
+        level.block_state_id(&s).map(Some)
+    }
+}
+
+struct FaceAttachedPart {
+    sound: bool,
+    extended: bool,
+}
+
+#[mod_api::horizon_part]
+impl BlockPart for FaceAttachedPart {
+    fn state_for_placement(&self, level: &dyn mod_api::LevelHost, e: &mut mod_api::StateForPlacementEvent<'_>) -> Option<Option<BlockState>> {
+        let cur = level.state_string(e.state)?;
+        let pos = [e.context.pos.x, e.context.pos.y, e.context.pos.z];
+        let (face, dir) = match e.context.face {
+            Direction::Up => ("floor", horiz_from_yaw(e.context.yaw)),
+            Direction::Down => ("ceiling", horiz_from_yaw(e.context.yaw)),
+            other => ("wall", other),
+        };
+        let mut s = State::new(&cur).with("face", face);
+        s = State::new(&s).with("facing", dir_name(dir));
+        if self.extended {
+            s = State::new(&s).with("extended", word(e.context.sneaking));
+            s = State::new(&s).with("waterlogged", word(api::placed_in_water(level, pos)));
+        }
+        level.block_state_id(&s).map(Some)
+    }
+
+    fn use_without_item(&self, host: &mut dyn ServerHost, e: &mut mod_api::UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
+        if !self.sound {
+            return None;
+        }
+        let level = api::level_of(host, host.dimension())?;
+        let at = [e.click.pos[0] as f64 + 0.5, e.click.pos[1] as f64 + 0.5, e.click.pos[2] as f64 + 0.5];
+        api::play_sound(host, level, "minecraft:block.lever.click", at, SoundSource::Blocks, 0.3, 0.8);
+        Some(InteractionResult::Success)
+    }
+}
+
+struct LampPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for LampPart {
+    fn neighbor_changed(&self, level: &mut dyn mod_api::LevelTicksHost, e: &mut mod_api::NeighborChangedEvent) {
+        let Some(s) = level.state_string(e.state) else { return };
+        let st = State::new(&s);
+        let pos = [e.pos.x, e.pos.y, e.pos.z];
+        if has_signal_ticks(level, pos) != st.is("powered") {
+            let _ = level.schedule_block_tick(pos, e.state.block(), 0);
+        }
+    }
+
+    fn tick_block(&self, level: &mut dyn mod_api::LevelWriteHost, e: &mut mod_api::TickBlockEvent) -> mod_api::Flow {
+        let Some(s) = level.state_string(e.state) else { return mod_api::Flow::Continue };
+        let st = State::new(&s);
+        let pos = [e.pos.x, e.pos.y, e.pos.z];
+        let sig = has_signal_write(level, pos);
+        let was = st.is("powered");
+        if sig != was {
+            let mut next = st.with("powered", word(sig));
+            if !was {
+                next = State::new(&next).with("lit", word(!st.is("lit")));
+            }
+            if let Some(b) = level.block_state_id(&next) {
+                let _ = level.set_block(pos, b, BlockUpdateFlags::CLIENTS | BlockUpdateFlags::NEIGHBORS);
+            }
+        }
+        mod_api::Flow::Cancel
+    }
+}
+
+struct FrontlightPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for FrontlightPart {
+    fn state_for_placement(&self, level: &dyn mod_api::LevelHost, e: &mut mod_api::StateForPlacementEvent<'_>) -> Option<Option<BlockState>> {
+        let cur = level.state_string(e.state)?;
+        let f = e.context.face;
+        let additive = if matches!(f, Direction::Up | Direction::Down) { "empty" } else { "top" };
+        let mut s = State::new(&cur).with("facing", dir_name(f));
+        s = State::new(&s).with("additive", additive);
+        s = State::new(&s).with("no_base", word(e.context.sneaking));
+        level.block_state_id(&s).map(Some)
+    }
+
+    fn neighbor_changed(&self, level: &mut dyn mod_api::LevelTicksHost, e: &mut mod_api::NeighborChangedEvent) {
+        let Some(s) = level.state_string(e.state) else { return };
+        let st = State::new(&s);
+        let pos = [e.pos.x, e.pos.y, e.pos.z];
+        if has_signal_ticks(level, pos) != st.is("powered") {
+            let _ = level.schedule_block_tick(pos, e.state.block(), 0);
+        }
+    }
+
+    fn tick_block(&self, level: &mut dyn mod_api::LevelWriteHost, e: &mut mod_api::TickBlockEvent) -> mod_api::Flow {
+        let Some(s) = level.state_string(e.state) else { return mod_api::Flow::Continue };
+        let st = State::new(&s);
+        let pos = [e.pos.x, e.pos.y, e.pos.z];
+        let sig = has_signal_write(level, pos);
+        let was = st.is("powered");
+        if sig != was {
+            let mut next = st.with("powered", word(sig));
+            if !was {
+                next = State::new(&next).with("lit", word(!st.is("lit")));
+            }
+            if let Some(b) = level.block_state_id(&next) {
+                let _ = level.set_block(pos, b, BlockUpdateFlags::CLIENTS | BlockUpdateFlags::NEIGHBORS);
+            }
+        }
+        mod_api::Flow::Cancel
+    }
+}
+
+struct CatwalkPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for CatwalkPart {
+    fn state_for_placement(&self, level: &dyn mod_api::LevelHost, e: &mut mod_api::StateForPlacementEvent<'_>) -> Option<Option<BlockState>> {
+        let cur = level.state_string(e.state)?;
+        let pos = [e.context.pos.x, e.context.pos.y, e.context.pos.z];
+        let wl = api::placed_in_water(level, pos);
+        let layer = match e.context.face {
+            Direction::Down => 8,
+            Direction::Up => 1,
+            other => {
+                let adj = add3(pos, dir_vec(opp_dir(other)));
+                level
+                    .block_state(adj)
+                    .and_then(|s| level.state_string(s))
+                    .and_then(|s| State::new(&s).get("layer").and_then(|l| l.parse::<i32>().ok()))
+                    .unwrap_or(8)
+            }
+        };
+        let s = State::new(&cur).with("layer", &layer.to_string());
+        let s = State::new(&s).with("waterlogged", word(wl));
+        level.block_state_id(&s).map(Some)
+    }
+}
+
+struct BoilerPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for BoilerPart {
+    fn state_for_placement(&self, level: &dyn mod_api::LevelHost, e: &mut mod_api::StateForPlacementEvent<'_>) -> Option<Option<BlockState>> {
+        let cur = level.state_string(e.state)?;
+        let axis = axis_of(e.context.face);
+        level.block_state_id(&State::new(&cur).with("axis", axis)).map(Some)
+    }
+}
+
+struct BoltPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for BoltPart {
+    fn state_for_placement(&self, level: &dyn mod_api::LevelHost, e: &mut mod_api::StateForPlacementEvent<'_>) -> Option<Option<BlockState>> {
+        let cur = level.state_string(e.state)?;
+        let pos = [e.context.pos.x, e.context.pos.y, e.context.pos.z];
+        let wl = api::placed_in_water(level, pos);
+        let s = State::new(&cur).with("facing", dir_name(e.context.face));
+        let s = State::new(&s).with("waterlogged", word(wl));
+        level.block_state_id(&s).map(Some)
+    }
+}
+
+struct VelvetPart;
+
+#[mod_api::horizon_part]
+impl BlockPart for VelvetPart {
+    fn use_item_on(&self, host: &mut dyn ServerHost, e: &mut mod_api::UseItemOnEvent<'_>) -> Option<InteractionResult> {
+        let item_id = e.click.stack?.item().id(&*host);
+        let color = item_id.strip_prefix("minecraft:")?.strip_suffix("_dye")?;
+        if !DYES.contains(&color) {
+            return None;
+        }
+        let target = format!("dndecor:{color}_velvet_block");
+        let cur = host.block_state_string(e.state)?;
+        if State::new(&cur).id() == target {
+            return None;
+        }
+        let level = api::level_of(host, host.dimension())?;
+        set_state(host, level, e.click.pos, &target);
+        let at = [e.click.pos[0] as f64 + 0.5, e.click.pos[1] as f64 + 0.5, e.click.pos[2] as f64 + 0.5];
+        api::play_sound(host, level, "minecraft:item.dye.use", at, SoundSource::Blocks, 1.0, 1.0);
+        Some(InteractionResult::Success)
+    }
+}
+
+// ───────────────────────── Connected Textures ─────────────────────────
+
 fn plain() -> Vec<(String, String)> {
-    let mut all: Vec<(String, String)> = ["zinc_checker_tiles", "dark_metal_plating", "stone_metal", "small_deepslate_tiles"]
-        .map(|n| (n.to_owned(), n.to_owned()))
-        .into();
+    let mut all: Vec<(String, String)> = [
+        "zinc_checker_tiles",
+        "dark_metal_plating",
+        "stone_metal",
+        "small_deepslate_tiles",
+        "ornate_grate",
+    ]
+    .map(|n| (n.to_owned(), n.to_owned()))
+    .into();
     for c in DYES {
         all.push((format!("{c}_dark_metal_plating"), format!("dark_metal/{c}")));
         all.extend(["stone_metal", "small_deepslate_tiles"].map(|n| (format!("{c}_{n}"), format!("{n}/{c}"))));
@@ -88,8 +692,21 @@ fn stone(stone: &str, what: &str) -> String {
 
 fn big() -> Vec<String> {
     let mut all: Vec<String> = plain().into_iter().map(|(_, art)| art).collect();
-    all.extend(["industrial_plating_block".to_owned(), "industrial_plating_block_side".to_owned()]);
+    all.extend([
+        "industrial_plating_block".to_owned(),
+        "industrial_plating_block_side".to_owned(),
+        "palettes/ornate_iron_glass".to_owned(),
+        "palettes/ornate_iron_glass_end".to_owned(),
+        "large_girder_top".to_owned(),
+    ]);
     all.extend(STONES.map(|s| stone(s, "cap")));
+    for c in DYES {
+        all.push(format!("large_girders/{c}_top"));
+        all.push(format!("sheet_metals/{c}_top"));
+    }
+    for m in METALS {
+        all.push(format!("sheet_metals/{m}_top"));
+    }
     all
 }
 

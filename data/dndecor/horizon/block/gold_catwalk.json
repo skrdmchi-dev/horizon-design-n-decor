@@ -1,0 +1,25 @@
+{
+  "template": "minecraft:stone",
+  "properties": {
+    "map_color": 18,
+    "hardness": 3.0,
+    "explosion_resistance": 6.0,
+    "sounds": "minecraft:copper_grate",
+    "requires_tool": true,
+    "occludes": false
+  },
+  "state_properties": {
+    "layer": {
+      "type": "int",
+      "min": 1,
+      "max": 8
+    },
+    "waterlogged": {
+      "type": "boolean"
+    }
+  },
+  "default_state": {
+    "layer": "8",
+    "waterlogged": "false"
+  }
+}

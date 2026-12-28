@@ -1,7 +1,4 @@
 {
   "template": "minecraft:paper",
-  "block": "dndecor:netherite_cross_bolt",
-  "properties": {
-    "fire_resistant": true
-  }
+  "block": "dndecor:netherite_cross_bolt"
 }

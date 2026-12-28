@@ -1,6 +1,4 @@
 {
   "template": "minecraft:paper",
-  "properties": {
-    "max_stack_size": 64
-  }
+  "max_stack_size": 64
 }

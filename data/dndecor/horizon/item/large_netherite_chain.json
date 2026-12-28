@@ -1,7 +1,4 @@
 {
   "template": "minecraft:paper",
-  "block": "dndecor:large_netherite_chain",
-  "properties": {
-    "fire_resistant": true
-  }
+  "block": "dndecor:large_netherite_chain"
 }

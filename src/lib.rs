@@ -218,6 +218,10 @@ impl Hooks for DesignNDecor {
         }
     }
 
+    fn register_sprite_sources(&self, _cx: &RegistrationContext, event: &mut mod_api::RegisterSpriteSourcesEvent<'_>) {
+        event.sources.push(SOURCE.into());
+    }
+
     fn sprite_source_read(&self, _cx: &RegistrationContext, event: &mut mod_api::SpriteSourceReadEvent<'_>) {
         if &*event.source != SOURCE {
             return;

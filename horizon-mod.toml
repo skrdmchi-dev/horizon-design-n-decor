@@ -1,4 +1,4 @@
-﻿id = "dndecor"
+id = "dndecor"
 name = "Create: Design n' Decor"
 version = "0.1.0"
 description = "Design n' Decor port for Horizon, connects to physblock API"

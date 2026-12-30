@@ -1,6 +1,6 @@
 id = "dndecor"
 name = "Create: Design n' Decor"
-version = "0.1.1"
+version = "0.1.2"
 description = "Design n' Decor port for Horizon, connects to physblock API"
 authors = []
 license = "MIT"

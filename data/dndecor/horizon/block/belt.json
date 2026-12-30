@@ -50,5 +50,6 @@
     "part": "middle",
     "slope": "horizontal",
     "waterlogged": "false"
-  }
+  },
+  "item": false
 }
